@@ -30,9 +30,8 @@
   <!-- 浏览器标签页小图标 -->
   <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/4969/4969649.png">
 
-  <link rel="stylesheet" href="./css/style.css?v=20261120q">
+  <link rel="stylesheet" href="./css/style.css?v=20261125z">
   <!-- 管理员页专用：底部悬浮导航 + 数据导出视图 -->
-  <link rel="stylesheet" href="./css/export-tool.css">
 </head>
 <body>
     <!-- 金币雨背景层：back 在卡片后（多），front 在卡片前（少） -->
@@ -79,15 +78,6 @@
           <div class="progress-text" id="progress-text">0%</div>
         </div>
       </div>
-
-      <!-- 歌词显示区 -->
-      <div class="lyrics-box" id="lyrics-box">
-        <div class="lyrics-track" id="lyrics-track">
-          <div class="lyric-line lyric-prev" id="lyric-prev"></div>
-          <div class="lyric-line lyric-current" id="lyric-current">♪ 开始播放后显示歌词</div>
-          <div class="lyric-line lyric-next" id="lyric-next"></div>
-        </div>
-      </div>
     </div>
   </div>
 
@@ -95,6 +85,35 @@
   <div id="admin-view" class="hidden">
     <!-- 记录管理视图（原有表单与列表） -->
     <div id="admin-record-view">
+    <!-- 数据库切换（全局）：决定页面从哪个库拉数据、增删改写到哪个库 -->
+    <div class="db-switch-bar">
+      <span class="db-switch-label">数据库</span>
+      <div class="db-select" id="db-select">
+        <button type="button" class="db-select-btn" id="db-select-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="选择全局数据库">
+          <span class="db-select-text" id="db-select-text">全部（双写）</span>
+          <span class="db-select-caret" aria-hidden="true">
+            <svg viewBox="0 0 12 8" width="11" height="8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1 1l5 5 5-5"/></svg>
+          </span>
+        </button>
+        <div class="db-select-panel" id="db-select-panel" role="listbox" aria-label="选择全局数据库" tabindex="-1"></div>
+        <!-- 原生 select 隐藏保留：读写目标与 change 事件仍由它承载 -->
+        <select id="db-source-select" class="db-source-select" aria-label="选择全局数据库">
+          <option value="both">全部（双写）</option>
+          <option value="lean">LeanCloud</option>
+          <option value="supabase">Supabase</option>
+        </select>
+      </div>
+      <span id="db-source-hint" class="db-source-hint">—</span>
+      <!-- 读取库状态 + 切换（只影响「读哪个库」，写入规则仍由左边的数据源决定） -->
+      <div class="db-read-select db-select" id="db-read-select">
+        <button type="button" class="exp-status ok db-read-chip" id="db-read-chip"
+                aria-haspopup="listbox" aria-expanded="false" aria-label="切换读取数据库"
+                data-tip="当前读取：LeanCloud">
+          <span class="exp-dot"></span><span id="db-read-chip-text">已连接 · — 条</span>
+        </button>
+        <div class="db-select-panel" id="db-read-panel" role="listbox" aria-label="切换读取数据库" aria-hidden="true"></div>
+      </div>
+    </div>
     <!-- ✅ 管理员日历：新左右按钮布局，ID唯一 -->
     <div class="calendar-container">
       <!-- 左：上一月按钮 -->
@@ -175,10 +194,10 @@
     </div>
     </div><!-- /#admin-record-view -->
 
-    <!-- 数据导出视图（内容由 js/export-tool.js 渲染） -->
+    <!-- 数据导出视图（内容由 js/app.js 里的导出模块渲染） -->
     <div id="admin-export-view" class="hidden"></div>
 
-    <!-- 数据概览视图（内容由 js/export-tool.js 渲染） -->
+    <!-- 数据概览视图（内容由 js/app.js 里的概览模块渲染） -->
     <div id="admin-overview-view" class="hidden"></div>
   </div>
 
@@ -370,46 +389,11 @@
     </button>
   </div>
 
-  <!-- 背景音乐播放器（可拖动圆形按钮，点击弹出面板） -->
-  <div id="music-player">
-    <div id="music-panel" class="hidden">
-      <div id="music-panel-title">正在播放</div>
-      <div id="music-list">
-        <div class="music-item active" data-src="./music/M1.mp3" data-name="M1">
-          <span class="music-item-name">M1</span>
-          <span class="music-item-time" id="music-time">00:00 / 00:00</span>
-        </div>
-      </div>
-      <div id="music-controls">
-        <button id="music-prev" type="button" aria-label="上一首">
-          <svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6v12M18 6L9 12l9 6V6z" fill="currentColor"/></svg>
-        </button>
-        <button id="music-play-pause" type="button" aria-label="播放/暂停">
-          <svg id="icon-pause" viewBox="0 0 24 24" width="16" height="16" style="display:none"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
-          <svg id="icon-play" viewBox="0 0 24 24" width="16" height="16"><path d="M7 5l12 7-12 7z" fill="currentColor"/></svg>
-        </button>
-        <div id="music-progress-bar">
-          <div id="music-progress-fill"></div>
-        </div>
-        <button id="music-next" type="button" aria-label="下一首">
-          <svg viewBox="0 0 24 24" width="16" height="16"><path d="M18 6v12M6 6l9 6-9 6V6z" fill="currentColor"/></svg>
-        </button>
-      </div>
-    </div>
-    <button id="music-toggle" type="button" aria-label="播放/暂停音乐">
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-        <path d="M9 18V5l12-2v13" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="6.5" cy="18" r="2.5" stroke="currentColor" stroke-width="1.8" fill="none"/>
-        <circle cx="18.5" cy="16" r="2.5" stroke="currentColor" stroke-width="1.8" fill="none"/>
-      </svg>
-    </button>
-  </div>
-  <audio id="music-audio" preload="auto"></audio>
-
   <!-- LeanCloud SDK -->
   <script src="./js/av-min.js"></script>
-  <script src="./js/script.js?v=20261120q"></script>
+  <!-- 数据库层：新库适配 + 双库切换/双写（旧库到期后只留新库，届时把默认数据源设为 supabase 即可） -->
+  <script src="./js/db.js?v=20261125z"></script>
+  <script src="./js/app.js?v=20261125z"></script>
   <!-- 管理页数据导出模块（底部导航切换 + 导出） -->
-  <script src="./js/export-tool.js"></script>
 </body>
 </html>
