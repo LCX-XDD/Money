@@ -5595,7 +5595,8 @@ input[type="date"].exp-input {
 
 /* 设置页也要避免被底部导航压住 */
 #admin-view[data-tab="settings"] #admin-settings-view {
-  padding-bottom: 24px;
+  /* 底部固定导航约 96px：留 112 让同步报告的结论卡能完整滚出来 */
+  padding-bottom: 112px;
 }
 
 @media (max-width: 480px) {
@@ -7956,4 +7957,456 @@ body.head-ready #theme-switcher {
     flex: 0 0 auto !important;
     margin-top: 0 !important;
   }
+}
+
+/* ============================================================
+   迭代九：右下角「管理」入口必须待在浮层遮罩之下
+   （#admin-entrance 原来 z-index:9999，比发薪面板 .pdh-mask 的 920 还高，
+     导致面板开着时还能点进去、面板跟着带进管理页）
+   ============================================================ */
+#admin-entrance {
+  z-index: 900 !important;
+}
+
+/* ============================================================
+ * 迭代十：设置页「云端存储」卡样式（2026-11-28）
+ * ============================================================ */
+
+.cc-scope .cloud-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  font-size: 13.5px;
+  color: var(--text-primary, #1d1d1f);
+  border-bottom: 1px solid rgba(120, 140, 170, 0.10);
+}
+.cc-scope .cloud-sub {
+  color: var(--text-secondary, #5b6b82);
+  font-size: 12.5px;
+  border-bottom: none;
+}
+.cc-scope .cloud-badge {
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cc-scope .cloud-badge.ok {
+  color: #0a7d43;
+  background: rgba(52, 199, 89, 0.14);
+}
+.cc-scope .cloud-badge.bad {
+  color: #b3261e;
+  background: rgba(255, 59, 48, 0.13);
+}
+.cc-scope .cloud-err {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #b3261e;
+  padding-top: 6px;
+  word-break: break-all;
+}
+.cc-scope .cloud-tip {
+  font-size: 12.5px;
+  color: var(--text-secondary, #5b6b82);
+  padding-top: 4px;
+  margin: 0;
+}
+.cc-scope .cloud-actions {
+  display: flex;
+  gap: 8px;
+  padding-top: 12px;
+}
+.cc-scope .cloud-btn {
+  appearance: none;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.6));
+  background: var(--glass-btn-bg, rgba(255, 255, 255, 0.6));
+  color: var(--text-primary, #1d1d1f);
+  border-radius: 12px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  transition: transform 0.15s ease, background 0.2s ease;
+}
+.cc-scope .cloud-btn:hover {
+  background: var(--glass-btn-bg-hover, rgba(255, 255, 255, 0.9));
+}
+.cc-scope .cloud-btn:active {
+  transform: scale(0.97);
+}
+.cc-scope .cloud-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.cc-scope .cloud-btn-line {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--text-secondary, #5b6b82);
+}
+
+/* 迭代十一：立即同步的逐项报告（2026-11-28） */
+.cc-scope .cloud-report {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(120, 140, 170, 0.14);
+}
+.cc-scope .cr-head-line {
+  font-size: 12px;
+  color: var(--text-secondary, #5b6b82);
+  margin-bottom: 6px;
+}
+.cc-scope .cr-step {
+  padding: 7px 0;
+  border-bottom: 1px dashed rgba(120, 140, 170, 0.16);
+}
+.cc-scope .cr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cc-scope .cr-no {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary, #5b6b82);
+  font-variant-numeric: tabular-nums;
+}
+.cc-scope .cr-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary, #1d1d1f);
+}
+.cc-scope .cr-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.cc-scope .cr-tag.ok { color: #0a7d43; background: rgba(52, 199, 89, 0.14); }
+.cc-scope .cr-tag.warn { color: #8a5a00; background: rgba(255, 193, 7, 0.20); }
+.cc-scope .cr-tag.plan { color: #6b4e00; background: rgba(255, 193, 7, 0.18); }
+.cc-scope .cr-tag.fix { color: #0b5bb5; background: rgba(0, 122, 255, 0.14); }
+.cc-scope .cr-tag.miss { color: #b3261e; background: rgba(255, 59, 48, 0.13); }
+.cc-scope .cr-lines {
+  margin: 5px 0 0;
+  padding-left: 20px;
+  list-style: none;
+}
+.cc-scope .cr-lines li {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-secondary, #5b6b82);
+  word-break: break-all;
+}
+.cc-scope .cr-lines li::before {
+  content: '· ';
+  color: rgba(120, 140, 170, 0.7);
+}
+.cc-scope .cr-sum {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(0, 122, 255, 0.07);
+  border: 1px solid rgba(0, 122, 255, 0.16);
+}
+.cc-scope .cr-sum-t {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-primary, #1d1d1f);
+}
+.cc-scope .cr-sum-m {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary, #5b6b82);
+}
+.cc-scope .cr-err {
+  padding-top: 8px;
+  font-size: 12px;
+  color: #b3261e;
+  word-break: break-all;
+}
+
+/* ============================================================
+ * 迭代十二：设置页「云端存储」—— 差异清单（勾选式同步）
+ * ============================================================ */
+.cc-scope .cf-box { margin-top: 12px; border-top: 1px dashed rgba(127, 127, 127, .22); padding-top: 10px; }
+.cc-scope .cf-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.cc-scope .cf-title { font-size: 13px; font-weight: 600; }
+.cc-scope .cf-all { flex: none; border: 0; background: rgba(127, 127, 127, .16); color: inherit; font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 9px; cursor: pointer; }
+.cc-scope .cf-list { list-style: none; margin: 0; padding: 0; }
+.cc-scope .cf-item { border-top: 1px solid rgba(127, 127, 127, .16); }
+.cc-scope .cf-lab { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0 2px; cursor: pointer; }
+.cc-scope .cf-ck { flex: none; margin: 3px 0 0; accent-color: #0a84ff; }
+.cc-scope .cf-txt { flex: 1 1 auto; min-width: 0; font-size: 12.5px; line-height: 1.55; word-break: break-word; }
+.cc-scope .cf-act { flex: none; font-size: 11.5px; opacity: .55; max-width: 42%; text-align: right; line-height: 1.5; }
+.cc-scope .cf-res { display: block; font-size: 11.5px; padding: 2px 0 6px 26px; opacity: .8; word-break: break-word; }
+.cc-scope .cf-item.is-done .cf-txt { opacity: .45; text-decoration: line-through; }
+.cc-scope .cf-item.is-done .cf-act { opacity: .35; }
+.cc-scope .cf-item.is-fail .cf-txt { color: #c0392b; font-weight: 500; }
+.cc-scope .cf-item.is-fail .cf-res { color: #c0392b; }
+.cc-scope .cf-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.cc-scope .cf-go { flex: 1 1 120px; background: rgba(127, 127, 127, .14); border: 1px solid rgba(127, 127, 127, .20); }
+.cc-scope .cf-goall { flex: 1 1 120px; background: rgba(10, 132, 255, .10); border-color: rgba(10, 132, 255, .35); }
+.cc-scope .cf-go[disabled], .cc-scope .cf-goall[disabled] { opacity: .45; cursor: default; }
+
+@media (max-width: 480px) {
+  .cc-scope .cf-lab { flex-wrap: wrap; gap: 2px 8px; }
+  .cc-scope .cf-act { max-width: 100%; text-align: left; padding-left: 24px; }
+  .cc-scope .cf-actions { gap: 6px; }
+}
+
+/* ============================================================
+ * 迭代十三：比对报告 / 差异清单的入场动画
+ * 报告是逐步 append 的，所以每个新元素自己播一次，天然前后错开。
+ * ============================================================ */
+@keyframes crFadeUp { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes crPopIn { 0% { opacity: 0; transform: scale(.82); } 62% { transform: scale(1.05); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes crLineIn { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes crSoft { from { opacity: 0; } to { opacity: 1; } }
+@keyframes crPulse { 0%, 100% { opacity: 1; } 50% { opacity: .58; } }
+
+.cc-scope .cloud-report { animation: crSoft .24s ease both; }
+.cc-scope .cr-head-line { animation: crFadeUp .26s ease both; }
+
+.cc-scope .cr-step { animation: crFadeUp .3s cubic-bezier(.22, .85, .35, 1) both; }
+.cc-scope .cr-step .cr-name,
+.cc-scope .cr-step .cr-no { animation: crSoft .3s ease both; }
+.cc-scope .cr-step .cr-tag { animation: crPopIn .34s cubic-bezier(.34, 1.4, .64, 1) both; }
+
+.cc-scope .cr-lines li { animation: crLineIn .26s ease both; }
+.cc-scope .cr-lines li:nth-child(1) { animation-delay: .04s; }
+.cc-scope .cr-lines li:nth-child(2) { animation-delay: .09s; }
+.cc-scope .cr-lines li:nth-child(3) { animation-delay: .14s; }
+.cc-scope .cr-lines li:nth-child(4) { animation-delay: .19s; }
+.cc-scope .cr-lines li:nth-child(5) { animation-delay: .24s; }
+.cc-scope .cr-lines li:nth-child(n+6) { animation-delay: .28s; }
+
+.cc-scope .cr-sum { animation: crFadeUp .34s cubic-bezier(.22, .85, .35, 1) both; }
+.cc-scope .cr-sum-t { animation: crSoft .3s ease both; }
+.cc-scope .cr-err { animation: crFadeUp .28s ease both; }
+
+.cc-scope .cf-box { animation: crSoft .24s ease both; }
+.cc-scope .cf-item { animation: crFadeUp .28s ease both; }
+.cc-scope .cf-item:nth-child(1) { animation-delay: .03s; }
+.cc-scope .cf-item:nth-child(2) { animation-delay: .07s; }
+.cc-scope .cf-item:nth-child(3) { animation-delay: .11s; }
+.cc-scope .cf-item:nth-child(4) { animation-delay: .15s; }
+.cc-scope .cf-item:nth-child(5) { animation-delay: .19s; }
+.cc-scope .cf-item:nth-child(n+6) { animation-delay: .22s; }
+.cc-scope .cf-head { animation: crFadeUp .26s ease both; }
+.cc-scope .cf-actions { animation: crFadeUp .28s ease .06s both; }
+
+.cc-scope .cloud-btn { transition: transform .16s ease, box-shadow .16s ease, opacity .16s ease; }
+.cc-scope .cloud-btn:active:not([disabled]) { transform: scale(.97); }
+.cc-scope .cloud-btn.is-busy { animation: crPulse 1.3s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-scope .cloud-report,
+  .cc-scope .cr-head-line,
+  .cc-scope .cr-step,
+  .cc-scope .cr-step .cr-name,
+  .cc-scope .cr-step .cr-no,
+  .cc-scope .cr-step .cr-tag,
+  .cc-scope .cr-lines li,
+  .cc-scope .cr-sum,
+  .cc-scope .cr-sum-t,
+  .cc-scope .cr-err,
+  .cc-scope .cf-box,
+  .cc-scope .cf-item,
+  .cc-scope .cf-head,
+  .cc-scope .cf-actions,
+  .cc-scope .cloud-btn {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* ============================================================
+ * 迭代十四：同步比对浮层（二级页面）
+ * 报告与差异清单从设置页卡片里搬到浮层；打开时锁住一级页面滚动。
+ * ============================================================ */
+.cf-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--overlay-bg, rgba(0, 0, 0, .5));
+  -webkit-backdrop-filter: blur(10px) saturate(150%);
+  backdrop-filter: blur(10px) saturate(150%);
+  animation: cfVeil .2s ease both;
+}
+.cf-overlay[hidden] { display: none !important; }
+
+.cf-sheet {
+  width: min(780px, 100%);
+  max-height: min(84vh, 860px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--surface-glass-strong, rgba(255, 255, 255, .72));
+  border: 1px solid var(--border-glass, rgba(255, 255, 255, .6));
+  box-shadow: var(--shadow-glass-modal, 0 20px 60px rgba(31, 90, 180, .25));
+  -webkit-backdrop-filter: var(--glass-blur, blur(22px) saturate(180%));
+  backdrop-filter: var(--glass-blur, blur(22px) saturate(180%));
+  animation: cfSheetIn .3s cubic-bezier(.22, .85, .35, 1) both;
+}
+
+.cf-sheet-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid rgba(127, 127, 127, .18);
+}
+.cf-sheet-ttl { flex: 1 1 auto; min-width: 0; }
+.cf-sheet-ttl h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-primary, #1d1d1f);
+}
+.cf-sheet-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary, #5b6b82);
+}
+.cf-sheet-x {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--text-secondary, #5b6b82);
+  background: rgba(127, 127, 127, .10);
+  border: 1px solid rgba(127, 127, 127, .20);
+  transition: transform .16s ease, background .16s ease;
+}
+.cf-sheet-x:hover { background: rgba(127, 127, 127, .18); }
+.cf-sheet-x:active { transform: scale(.94); }
+
+.cf-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 16px calc(20px + env(safe-area-inset-bottom));
+}
+.cf-sheet-body::-webkit-scrollbar { width: 6px; }
+.cf-sheet-body::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb, #b8c8e0);
+  border-radius: 3px;
+}
+
+@keyframes cfVeil { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cfSheetIn { from { opacity: 0; transform: translateY(18px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes cfSheetUp { from { opacity: 0; transform: translateY(46px); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 600px) {
+  .cf-overlay { padding: 0; align-items: flex-end; }
+  .cf-sheet {
+    width: 100%;
+    max-height: 88vh;
+    border-radius: 20px 20px 0 0;
+    animation-name: cfSheetUp;
+  }
+}
+
+/* ============================================================
+ * 迭代十五：浮层内提示条、锁定态、自定义勾选框、平板与横屏适配
+ * ============================================================ */
+.cf-note {
+  flex: 0 0 auto;
+  margin: 10px 16px 0;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #0a7d43;
+  background: rgba(52, 199, 89, .13);
+  border: 1px solid rgba(52, 199, 89, .26);
+  animation: crFadeUp .28s ease both;
+}
+.cf-note.bad {
+  color: #b3261e;
+  background: rgba(255, 59, 48, .10);
+  border-color: rgba(255, 59, 48, .26);
+}
+.cf-note[hidden] { display: none !important; }
+
+.cc-scope .cf-ck {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin: 2px 0 0;
+  position: relative;
+  cursor: pointer;
+  border-radius: 6px;
+  border: 1.5px solid rgba(127, 127, 127, .40);
+  background: var(--surface-glass-soft, rgba(255, 255, 255, .45));
+  transition: background .16s ease, border-color .16s ease, transform .12s ease, box-shadow .16s ease;
+}
+.cc-scope .cf-ck:hover:not(:disabled) { border-color: rgba(10, 132, 255, .55); }
+.cc-scope .cf-ck:checked {
+  background: #0a84ff;
+  border-color: #0a84ff;
+  box-shadow: 0 2px 8px rgba(10, 132, 255, .28);
+}
+.cc-scope .cf-ck:checked::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 1px;
+  width: 6px;
+  height: 10px;
+  border: 2px solid #fff;
+  border-top: 0;
+  border-left: 0;
+  transform: rotate(42deg);
+  animation: cfTick .18s ease both;
+}
+.cc-scope .cf-ck:active:not(:disabled) { transform: scale(.92); }
+.cc-scope .cf-ck:disabled { cursor: default; opacity: .62; }
+@keyframes cfTick { from { opacity: 0; transform: rotate(42deg) scale(.7); } to { opacity: 1; transform: rotate(42deg) scale(1); } }
+
+.cc-scope .cf-item.is-locked .cf-lab { cursor: default; }
+.cc-scope .cf-item.is-locked .cf-ck { opacity: .62; }
+
+@media (min-width: 601px) and (max-width: 1100px) {
+  .cf-overlay { padding: 18px; }
+  .cf-sheet { width: min(94vw, 720px); max-height: 86vh; border-radius: 22px; }
+  .cf-sheet-body { padding: 14px 18px calc(22px + env(safe-area-inset-bottom)); }
+}
+
+@media (max-height: 560px) {
+  .cf-overlay { padding: 8px; align-items: center; }
+  .cf-sheet { max-height: 96vh; border-radius: 16px; animation-name: cfSheetIn; }
 }

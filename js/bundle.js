@@ -118,15 +118,22 @@
     } catch (e) { return {}; }
   }
 
-  function writeRaw(obj) {
+function writeRaw(obj) {
     var s = storage();
     if (!s) return false;
     try {
       s.setItem(STORE_KEY, JSON.stringify(obj));
       viewCache = null;      // 写成功就作废缓存
       viewCacheKey = null;
-      return true;
     } catch (e) { return false; }
+    // 本机每次落笔都把整份配置推到两库 —— 数据库是唯一数据源，本机只是缓存
+    try {
+      if (!window.__WAGE_SUPPRESS_PUSH__ && window.WageSchemeSync &&
+          typeof window.WageSchemeSync.pushSoon === 'function') {
+        window.WageSchemeSync.pushSoon();
+      }
+    } catch (e2) { /* 忽略 */ }
+    return true;
   }
 
   function num(v, dft) {
@@ -240,6 +247,7 @@
     }
     cfg.tplMigrated = !!raw.tplMigrated;
 
+    // 发薪记录：直接取原始列表（删除即删除，不留墓碑）
     if (Array.isArray(raw.paydayHistory)) {
       cfg.paydayHistory = raw.paydayHistory.filter(function (p) {
         return p && String(p.at || '').slice(0, 10);
@@ -463,41 +471,90 @@
     if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) return false;
     // 同一分钟重复记录直接忽略，避免连点
     if (cfg.paydayHistory.some(function (p) { return p.at === at; })) return true;
-    cfg.paydayHistory.push({ id: 'pd' + Date.now().toString(36), at: at, note: String((entry && entry.note) || '').slice(0, 40) });
+    cfg.paydayHistory.push({ id: 'pd' + at.replace(/[^0-9]/g, ''), at: at, note: String((entry && entry.note) || '').slice(0, 40) });
     cfg.paydayHistory = cfg.paydayHistory.slice(-24);
     return writeRaw(cfg);
   }
 
-  function paydayRemove(id) {
+  function paydayRemove(key) {
     var cfg = readCfg();
-    cfg.paydayHistory = cfg.paydayHistory.filter(function (p) { return String(p.id) !== String(id); });
+    var k = String(key == null ? '' : key);
+    // 老记录里 id 可能是同一毫秒生成的重复值，按 id 删会误伤；
+    // 先按「时间点」精确定位一条，只删这一条。
+    var hitAt = null;
+    cfg.paydayHistory.forEach(function (p) {
+      if (!hitAt && (p.at === k || String(p.id) === k)) hitAt = p.at;
+    });
+    if (!hitAt) return false;
+    var removed = false;
+    cfg.paydayHistory = cfg.paydayHistory.filter(function (p) {
+      if (!removed && p.at === hitAt) { removed = true; return false; }
+      return true;
+    });
+    // 删除就是删除：不留墓碑。云端那份由随后的 push 直接重写（没有这条就没有了）
     return writeRaw(cfg);
   }
 
   /**
-   * 把云端那份发薪记录并到本机（按「年月日时分」去重，两边都保留）。
-   * 发薪记录是往后追加的流水，做并集比「谁覆盖谁」安全：换设备不会丢历史。
+   * 用云端那份整份覆盖本机（不做并集、不留墓碑）。
+   *
+   * 这是「数据库是唯一数据源」的实现方式：云端的 data 就是全部真相，
+   * 本机 localStorage 只是它的本地缓存。删除之所以能跨设备生效，
+   * 是因为云端那份里已经没有那条了，任何设备拉下来都会被覆盖成同一份。
+   *
+   * 返回 true = 本机有字段被改动（调用方要重算/刷新）。
    */
-  function mergePaydays(list) {
+  function importAll(data) {
+    if (!isObj(data)) return false;
     var cfg = readCfg();
-    var map = {};
-    function put(p) {
-      var at = String((p && p.at) || '').slice(0, 16);
-      if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(at)) return;
-      if (map[at]) return;
-      map[at] = { id: String((p && p.id) || at), at: at, note: String((p && p.note) || '').slice(0, 40) };
+    var changed = false;
+
+    // 1) 计薪方案卡片
+    if (Array.isArray(data.schemes) && data.schemes.length) {
+      var cleaned = data.schemes.map(function (s) { return cleanScheme(s); });
+      var seen = {};
+      cleaned = cleaned.filter(function (s) {
+        if (seen[s.id]) return false;
+        seen[s.id] = true;
+        return true;
+      });
+      if (cleaned.length) {
+        var wantActive = String(data.activeSchemeId || '');
+        var activeOk = cleaned.some(function (s) { return s.id === wantActive; }) ? wantActive : cleaned[0].id;
+        if (JSON.stringify(cleaned) !== JSON.stringify(cfg.schemes) || activeOk !== cfg.activeSchemeId) {
+          cfg.schemes = cleaned;
+          cfg.activeSchemeId = activeOk;
+          changed = true;
+        }
+      }
     }
-    cfg.paydayHistory.forEach(put);
-    (Array.isArray(list) ? list : []).forEach(put);
-    var merged = Object.keys(map).map(function (k) { return map[k]; })
-      .sort(function (a, b) { return a.at.localeCompare(b.at); })
-      .slice(-24);
-    var before = cfg.paydayHistory.map(function (p) { return p.at; }).join('|');
-    var after = merged.map(function (p) { return p.at; }).join('|');
-    if (before === after) return false;
-    cfg.paydayHistory = merged;
-    writeRaw(cfg);
-    return true;
+
+    // 2) 发薪记录（整份覆盖：云端删掉的，本机跟着消失）
+    if (Array.isArray(data.paydayHistory)) {
+      var next = data.paydayHistory.filter(function (p) {
+        return p && String(p.at || '').slice(0, 10);
+      }).map(function (p) {
+        return { id: String(p.id || p.at), at: String(p.at).slice(0, 16), note: String(p.note || '').slice(0, 40) };
+      }).sort(function (a, b) { return a.at.localeCompare(b.at); }).slice(-24);
+      var curKey = cfg.paydayHistory.map(function (p) { return p.at + '|' + p.note; }).join('~');
+      var nextKey = next.map(function (p) { return p.at + '|' + p.note; }).join('~');
+      if (curKey !== nextKey) { cfg.paydayHistory = next; changed = true; }
+    }
+
+    // 3) 录入模板
+    if (isObj(data.templates)) {
+      var nt = cleanTemplates(data.templates);
+      if (JSON.stringify(nt) !== JSON.stringify(cfg.templates)) { cfg.templates = nt; changed = true; }
+    }
+
+    // 4) 显示设置
+    BRAND_FIELDS.forEach(function (k) {
+      if (data[k] === undefined || data[k] === null) return;
+      if (String(data[k]) !== String(cfg[k])) { cfg[k] = String(data[k]); changed = true; }
+    });
+
+    if (changed) writeRaw(cfg);
+    return changed;
   }
 
   // 本机是否已经存过配置（判断「这台设备用过这个工具」，避免新设备把默认卡片推到云端）
@@ -665,7 +722,7 @@
     paydayList: paydayList,
     paydayAdd: paydayAdd,
     paydayRemove: paydayRemove,
-    mergePaydays: mergePaydays,
+    importAll: importAll,
     hasStoredConfig: hasStoredConfig,
     nextPaydayGuess: nextPaydayGuess,
     adminTokenValid: adminTokenValid,
@@ -1771,7 +1828,8 @@ alter table "Bill" add column if not exists "schemeId" text;
     // 删除（date 可选：新库里 objectId 对不上时，按业务日期 + 方案找到那天那行再删，避免残留重复行）
     async function removeRecord(objectId, source, date, schemeId) {
       const key = SOURCES[source] ? source : getSource();
-      const targets = SOURCES[key].targets;
+      // 删除一律两边一起删：单库模式下只删一边，两库就分家了
+      const targets = (SOURCES.both && SOURCES.both.targets) || SOURCES[key].targets;
       const id = String(objectId || '').trim();
       const mode = 'remove';
 
@@ -3805,7 +3863,7 @@ function openPaydaySheet() {
       '</div>'
     : '';
 
-  const footHtml = '<div class="pdh-foot">发薪记录会随卡片自动同步到云端</div>';
+  const footHtml = '<div class="pdh-foot">发薪记录与卡片一起同步到两个数据库</div>';
 
   let m = paydayMask();
   if (!m) {
@@ -8620,7 +8678,7 @@ function changeMonth(offset) {
             '<span class="stg-card-note">当前应用：<b id="stg-active-name">' + esc(c.activeSchemeName) + '</b></span>' +
           '</div>' +
           '<div class="stg-scheme-grid" id="stg-scheme-grid">' + schemeCards(c) + '</div>' +
-          '<div class="stg-hint">卡片会存到云端（LeanCloud 的 WageSetting），换电脑/换浏览器打开也能看到同一批卡片。</div>' +
+          '<div class="stg-hint">卡片存在两个数据库里（LeanCloud + Supabase），换电脑/换浏览器打开看到的都是同一批。</div>' +
         '</section>' +
 
         '<section class="stg-card">' +
@@ -8787,7 +8845,7 @@ function changeMonth(offset) {
         '<span class="stg-payday-at">' + esc(p.at) +
           (idx === 0 ? '<b class="stg-payday-now">最近</b>' : '') + '</span>' +
         (gap !== null && gap >= 0 ? '<span class="stg-payday-gap">隔 ' + gap + ' 天</span>' : '') +
-        '<button type="button" class="stg-payday-del" data-payday-id="' + esc(p.id) + '">删除</button>' +
+        '<button type="button" class="stg-payday-del" data-payday-at="' + esc(p.at) + '" data-payday-id="' + esc(p.id) + '">删除</button>' +
       '</div>';
     }).join('');
 
@@ -9423,9 +9481,9 @@ function changeMonth(offset) {
     if (!box || box.__bound) return;
     box.__bound = true;
     box.addEventListener('click', function (e) {
-      var btn = e.target.closest ? e.target.closest('[data-payday-id]') : null;
+      var btn = e.target.closest ? (e.target.closest('[data-payday-at]') || e.target.closest('[data-payday-id]')) : null;
       if (!btn) return;
-      WageConfig.paydayRemove(btn.getAttribute('data-payday-id'));
+      WageConfig.paydayRemove(btn.getAttribute('data-payday-at') || btn.getAttribute('data-payday-id'));
       box.innerHTML = paydayBox();
       syncSoon();
       window.__WAGE_REFRESH_PAYDAY__ && window.__WAGE_REFRESH_PAYDAY__();
@@ -9897,6 +9955,9 @@ function changeMonth(offset) {
     if (!host) return;
 
     function inject() {
+      // 迭代十二：这张卡的能力已并入「云端存储」的逐项比对，默认不再展示；
+      // 需要单看只读自检时，设 window.__WAGE_KEEP_DIAG__ = true 即可回来。
+      if (window.__WAGE_KEEP_DIAG__ !== true) return;
       if (!host || host.classList.contains('hidden')) return;
       var page = host.querySelector('.stg-page');
       if (!page || doc.getElementById('diag-card')) return;
@@ -9927,17 +9988,24 @@ function changeMonth(offset) {
 /* ===================== scheme-sync.js ===================== */
 
 /*!
- * scheme-sync.js —— 计薪方案卡片「存到数据库」
+ * scheme-sync.js —— 配置数据「数据库是唯一数据源」
  *
- * 卡片本来只存在浏览器 localStorage，换电脑/换浏览器就看不到。
- * 这里把「卡片列表 + 当前应用哪一张」作为一份配置文档存进 LeanCloud
- * （class: WageSetting，字段 key='schemes', data=JSON 字符串），
- * 任何设备打开都会先拉云端那份，本地只当缓存。
+ * 用户定下的口径（本轮改造的全部依据）：
+ *   1. 数据都进数据库，不靠本机 —— 本机 localStorage 只当缓存，
+ *      换设备/换浏览器看到的一定是同一份；
+ *   2. 删除就是删除 —— 删完直接重写云端那份，不带墓碑、不写软删标记；
+ *   3. 两库全量 —— LeanCloud 与 Supabase 各存一模一样的整份配置，
+ *      将来要弃用其中一个，另一个随时能顶上，不会缺数据。
  *
- * 设计取舍：
- *   - 只同步卡片本身；应用名、录入模板、发薪记录这些个人偏好仍留在本机；
- *   - 拉不到云端（离线 / SDK 未加载）就完全按本地走，不影响记账；
- *   - 云端与本机不一致 → 以云端为准，覆盖本机后刷新一次（用 sessionStorage 防循环）。
+ * 一份配置 = {
+ *   schemes, activeSchemeId, paydayHistory, templates, appName, docTitle, unitLabel…
+ * }
+ *   LeanCloud:  class WageSetting, key='schemes', data=JSON 字符串, syncAt=ISO 时间戳
+ *   Supabase:   表 WageSetting, 列 key / data(jsonb) / sync_at(text)
+ *
+ * 冲突处理：两库都带同一个 syncAt，谁的时间戳新用谁（后写的盖先写的）。
+ * 取到权威那份后，先整份覆盖本机，再把这一份原样补写到另一个库 ——
+ * 保证「A 库有什么，B 库就有什么」。
  */
 (window.WageSchemeSync = (function () {
   'use strict';
@@ -9949,13 +10017,49 @@ function changeMonth(offset) {
   };
   var CLS = 'WageSetting';
   var KEY = 'schemes';
-  var APPLIED_KEY = 'wageSchemeSyncApplied';
 
-  var state = { docId: null, timer: null, pushing: false, ready: false };
+  var SB = {
+    url: 'https://utgsqcmvtdtqnzczljur.supabase.co',
+    key: 'sb_publishable_IUchQsWke1OT8eKeyalCvw_aEqY3VPw',
+    table: 'WageSetting'
+  };
+
+  var BRAND_KEYS = ['appName', 'docTitle', 'bookName', 'unitLabel', 'currency'];
+
+  // 本机有未推上去的改动时记一笔，刷新/断网后仍然知道「本机比云端新」
+  var DKEY = 'wageSyncDirty';
+  function writeDirtyFlag(v) {
+    try {
+      if (v) window.localStorage.setItem(DKEY, '1');
+      else window.localStorage.removeItem(DKEY);
+    } catch (e) { /* 忽略 */ }
+  }
+  function readDirtyFlag() {
+    try { return window.localStorage.getItem(DKEY) === '1'; } catch (e) { return false; }
+  }
+
+  var state = {
+    docId: null, timer: null, pushing: false, dirty: false, ready: false,
+    lcOk: false, sbOk: false, sbMissing: false,
+    lcAt: '', sbAt: '', err: [], lastSync: ''
+  };
   var _Obj = null;
 
   function cfg() { return window.WageConfig || null; }
-  function ses() { try { return window.sessionStorage; } catch (e) { return null; } }
+  function msg(e) { return String((e && e.message) || e || '').slice(0, 160); }
+  function atMs(s) { var t = Date.parse(String(s || '')); return isNaN(t) ? 0 : t; }
+  function cmpAt(a, b) { return atMs(a) - atMs(b); }
+  function isObj(v) { return v && typeof v === 'object' && !Array.isArray(v); }
+
+  // 键序无关的序列化：用来判断两库那份「内容是否真的是同一份」
+  function stable(v) {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v);
+    if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+    var keys = Object.keys(v).sort();
+    return '{' + keys.map(function (k) {
+      return JSON.stringify(k) + ':' + stable(v[k]);
+    }).join(',') + '}';
+  }
 
   function ensureAV() {
     if (typeof AV === 'undefined') return false;
@@ -9963,113 +10067,689 @@ function changeMonth(offset) {
       try { AV.init(LC); } catch (e) { return false; }
     }
     if (!_Obj) {
-      // 类不存在时 LeanCloud 会自动建（无 schema 也可以写）
       try { _Obj = AV.Object.extend(CLS); } catch (e) { _Obj = null; }
     }
     return !!_Obj;
   }
 
+  /* ---------------- 本机快照：真正要落到两库的整份配置 ---------------- */
+
   function localPayload() {
     var c = cfg();
-    if (!c) return null;
+    if (!c || typeof c.get !== 'function') return null;
     var v = c.get();
-    return {
+    var out = {
+      version: 1,
       schemes: c.schemes(),
       activeSchemeId: v.activeSchemeId,
-      paydayHistory: (v.paydayHistory || []).map(function (p) { return { id: p.id, at: p.at, note: p.note || '' }; }),
+      paydayHistory: (v.paydayHistory || []).map(function (p) {
+        return { id: p.id, at: p.at, note: p.note || '' };
+      }),
       templates: (typeof c.templates === 'function') ? c.templates() : {}
     };
+    BRAND_KEYS.forEach(function (k) {
+      if (v[k] !== undefined && v[k] !== null) out[k] = String(v[k]);
+    });
+    return out;
   }
 
-  function hash(obj) {
-    try { return JSON.stringify(obj); } catch (e) { return ''; }
+  function samePayload(a, b) {
+    if (!a || !b) return false;
+    return stable(a) === stable(b);
   }
 
-  async function findDoc() {
+  /* ---------------- LeanCloud ---------------- */
+
+  async function lcRead() {
     var q = new AV.Query(CLS);
     q.equalTo('key', KEY);
     q.limit(1);
     var rows = await q.find();
-    return (rows && rows[0]) || null;
+    var doc = (rows && rows[0]) || null;
+    state.lcOk = true;
+    if (!doc) { state.docId = null; state.lcAt = ''; return null; }
+    state.docId = doc.id;
+    var at = String(doc.get('syncAt') || '');
+    if (!at && doc.updatedAt) {
+      try { at = new Date(doc.updatedAt).toISOString(); } catch (e) { at = ''; }
+    }
+    state.lcAt = at;
+    var data = null;
+    try { data = JSON.parse(doc.get('data') || 'null'); } catch (e) { data = null; }
+    if (!isObj(data)) return null;
+    return { data: data, at: at };
+  }
+
+  async function lcWrite(payload, at) {
+    if (!ensureAV()) throw new Error('LeanCloud SDK 未加载');
+    var doc = null;
+    if (state.docId) {
+      try { doc = AV.Object.createWithoutData(CLS, state.docId); } catch (e) { doc = null; }
+    }
+    if (!doc) {
+      var q = new AV.Query(CLS);
+      q.equalTo('key', KEY);
+      q.limit(1);
+      var rows = await q.find();
+      doc = (rows && rows[0]) || null;
+    }
+    if (!doc) { doc = new _Obj(); doc.set('key', KEY); }
+    doc.set('data', JSON.stringify(payload));
+    doc.set('syncAt', at);
+    await doc.save();
+    state.docId = doc.id;
+    state.lcOk = true;
+    state.lcAt = at;
+    return true;
+  }
+
+  /* ---------------- Supabase ---------------- */
+
+  function sbHeaders(extra) {
+    var h = { 'apikey': SB.key, 'Content-Type': 'application/json' };
+    if (/^eyJ/.test(SB.key)) h['Authorization'] = 'Bearer ' + SB.key;
+    if (extra) Object.keys(extra).forEach(function (k) { h[k] = extra[k]; });
+    return h;
+  }
+
+  async function sbRead() {
+    var url = SB.url + '/rest/v1/' + SB.table +
+      '?select=key,data,sync_at&key=eq.' + encodeURIComponent(KEY) + '&limit=1';
+    var r = await fetch(url, { headers: sbHeaders(), cache: 'no-store' });
+    if (r.status === 404) { state.sbOk = false; state.sbMissing = true; return null; }
+    if (!r.ok) throw new Error('读 Supabase 失败 ' + r.status);
+    var rows = await r.json();
+    var row = (rows && rows[0]) || null;
+    state.sbOk = true;
+    state.sbMissing = false;
+    if (!row) { state.sbAt = ''; return null; }
+    var data = row.data;
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { data = null; } }
+    state.sbAt = String(row.sync_at || '');
+    if (!isObj(data)) return null;
+    return { data: data, at: state.sbAt };
+  }
+
+  async function sbWrite(payload, at) {
+    var url = SB.url + '/rest/v1/' + SB.table + '?on_conflict=key';
+    var r = await fetch(url, {
+      method: 'POST',
+      headers: sbHeaders({ 'Prefer': 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify([{ key: KEY, data: payload, sync_at: at }])
+    });
+    if (r.status === 404) {
+      state.sbOk = false;
+      state.sbMissing = true;
+      throw new Error('Supabase 没有 WageSetting 表');
+    }
+    if (!r.ok) {
+      throw new Error('写 Supabase 失败 ' + r.status + ' ' + String(await r.text()).slice(0, 120));
+    }
+    state.sbOk = true;
+    state.sbMissing = false;
+    state.sbAt = at;
+    return true;
+  }
+
+  /* ---------------- 推送：本机那份 → 两库 ---------------- */
+
+  async function doPush() {
+    var local = localPayload();
+    if (!local) return false;
+    if (state.pushing) return false;
+    state.pushing = true;
+    state.err = [];
+    var at = new Date().toISOString();
+    var okCount = 0;
+
+    if (ensureAV()) {
+      try { await lcWrite(local, at); okCount++; }
+      catch (e) { state.err.push('LeanCloud 写入: ' + msg(e)); }
+    } else {
+      state.err.push('LeanCloud SDK 未加载');
+    }
+
+    if (!state.sbMissing) {
+      try { await sbWrite(local, at); okCount++; }
+      catch (e) { state.err.push('Supabase 写入: ' + msg(e)); }
+    }
+
+    state.pushing = false;
+    if (okCount) {
+      state.dirty = false;
+      writeDirtyFlag(false);
+      state.lastSync = at;
+    }
+    if (okCount < 2) fireFail('push');
+    return okCount > 0;
+  }
+
+  /* ---------------- 拉取：云端那份 → 覆盖本机 → 补齐另一库 ---------------- */
+
+  async function doPull() {
+    var local = localPayload();
+    if (!local) return false;
+    state.err = [];
+
+    // 上次没推成功的改动还在本机：先把本机这份推上去，再读云端
+    if (readDirtyFlag()) state.dirty = true;
+
+    // 本机还有没推上去的改动 → 先推，别让云端旧数据把它盖掉
+    if (state.dirty) {
+      try { await doPush(); } catch (e) { /* 留着下次 */ }
+    }
+
+    var lean = null, sb = null;
+    if (ensureAV()) {
+      try { lean = await lcRead(); }
+      catch (e) { state.lcOk = false; state.err.push('LeanCloud: ' + msg(e)); }
+    } else {
+      state.err.push('LeanCloud SDK 未加载');
+    }
+    if (!state.sbMissing) {
+      try { sb = await sbRead(); }
+      catch (e) { state.err.push('Supabase: ' + msg(e)); }
+    }
+
+    state.ready = true;
+
+    if (!lean && !sb) {
+      // 两库都没有这份配置：本机这份就是初始版本，写进两库
+      try { await doPush(); } catch (e) { /* 下次再来 */ }
+      if (state.err.length) fireFail('pull');
+      return false;
+    }
+
+    var pick = (lean && sb) ? (cmpAt(sb.at, lean.at) > 0 ? sb : lean) : (lean || sb);
+
+    // 云端那份整份覆盖本机 —— 云端删掉的记录，本机跟着消失（删除才真正生效）
+    var changed = false;
+    try {
+      window.__WAGE_SUPPRESS_PUSH__ = true;
+      changed = !!(cfg() && cfg().importAll) && !!cfg().importAll(pick.data);
+    } catch (e) {
+      state.err.push('写本机失败: ' + msg(e));
+    } finally {
+      window.__WAGE_SUPPRESS_PUSH__ = false;
+    }
+
+    // 同一份补齐到另一库：内容不同或时间戳旧就重写，做到两库一模一样
+    var at = pick.at || new Date().toISOString();
+    var writes = [];
+    if (ensureAV() && (!lean || cmpAt(lean.at, pick.at) < 0 || !samePayload(lean.data, pick.data))) {
+      writes.push(lcWrite(pick.data, at));
+    }
+    if (state.sbOk && (!sb || cmpAt(sb.at, pick.at) < 0 || !samePayload(sb.data, pick.data))) {
+      writes.push(sbWrite(pick.data, at));
+    }
+    if (writes.length) {
+      await Promise.all(writes.map(function (p) {
+        return p.then(function () { return null; }, function (e) {
+          state.err.push(msg(e));
+          return null;
+        });
+      }));
+    }
+
+    if (state.err.length) fireFail('pull');
+    state.lastSync = at;
+    return changed;
+  }
+
+  var running = null;
+  function pull() {
+    if (running) return running;
+    running = doPull().then(function (v) { running = null; return v; },
+      function (e) { running = null; console.warn('[配置同步] 拉取异常', e); return false; });
+    return running;
+  }
+
+  function push() { return doPush(); }
+
+  // 连续操作（连点保存）合并成一次写入
+  function pushSoon() {
+    state.dirty = true;
+    writeDirtyFlag(true);
+    clearTimeout(state.timer);
+    state.timer = setTimeout(function () {
+      if (!state.ready) return;   // 还没和云端对过一次，等 pull 完成再推
+      doPush();
+    }, 700);
+  }
+
+  /* ---------------- 同步报告：逐项比对两个数据库 ---------------- */
+
+  function billLabel(b) {
+    var d = String((b && b.date) || '').slice(0, 10);
+    var s = (b && b.shift) ? (' ' + b.shift) : '';
+    return (d || '无日期') + s;
+  }
+
+  /* 两库共有、可以逐字段比对的业务列（不写 remark：Supabase 没有这一列） */
+  var BFIELDS = ['date', 'shift', 'shiftStart', 'shiftEnd', 'shiftStart2', 'shiftEnd2',
+                 'mealStart', 'mealEnd', 'money', 'allowance', 'title', 'type',
+                 'mealSelectVal', 'schemeId'];
+
+  /* 归一化：数值取两位、schemeId 空值当 default、文本去首尾与多余空格 */
+  function nv(f, v) {
+    if (f === 'money' || f === 'allowance') {
+      var n = Number(v);
+      return isFinite(n) ? Math.round(n * 100) / 100 : 0;
+    }
+    if (f === 'schemeId') {
+      var x = String(v == null ? '' : v).trim();
+      return x || 'default';
+    }
+    return String(v == null ? '' : v).trim().replace(/\s+/g, ' ');
+  }
+
+  function packBill(rowLC) {
+    var o = { objectId: rowLC.id, updatedAt: rowLC.updatedAt ? rowLC.updatedAt.getTime() : 0 };
+    for (var k = 0; k < BFIELDS.length; k++) o[BFIELDS[k]] = rowLC.get(BFIELDS[k]);
+    return o;
+  }
+
+  async function lcAllBills() {
+    if (!ensureAV()) throw new Error('LeanCloud SDK 未加载');
+    var out = [];
+    var skip = 0;
+    while (true) {
+      var q = new AV.Query('Bill');
+      q.limit(100);
+      q.skip(skip);
+      var rows = await q.find();
+      if (!rows || !rows.length) break;
+      for (var i = 0; i < rows.length; i++) out.push(packBill(rows[i]));
+      skip += rows.length;
+      if (rows.length < 100) break;
+    }
+    return out;
+  }
+
+  async function sbAllBills() {
+    var out = [];
+    var sel = 'id,objectId,updatedAt,' + BFIELDS.join(',');
+    var offset = 0;
+    while (true) {
+      var r = await fetch(SB.url + '/rest/v1/Bill?select=' + sel + '&limit=200&offset=' + offset,
+        { headers: sbHeaders(), cache: 'no-store' });
+      if (r.status === 404) throw new Error('Bill 表不存在');
+      if (!r.ok) throw new Error('读 Bill 失败 ' + r.status);
+      var rows = await r.json();
+      if (!rows || !rows.length) break;
+      for (var i = 0; i < rows.length; i++) {
+        var o = {
+          id: rows[i].id,
+          objectId: rows[i].objectId,
+          updatedAt: rows[i].updatedAt ? new Date(rows[i].updatedAt).getTime() : 0
+        };
+        for (var k = 0; k < BFIELDS.length; k++) o[BFIELDS[k]] = rows[i][BFIELDS[k]];
+        out.push(o);
+      }
+      offset += rows.length;
+      if (rows.length < 200) break;
+    }
+    return out;
   }
 
   /**
-   * 拉云端配置。
-   * 返回 true = 本机配置被云端覆盖了（调用方需要刷新页面重算）
+   * 比对（只读）：读两库配置 → 比四组配置 → 比工时记录逐字段 → 产出差异清单。
+   * 这里一条数据都不写；写不写、写哪几条，交给用户勾选后调 apply()。
+   * onStep 每完成一步就回调一次，界面才能「边跑边显示」。
    */
-  async function pull() {
-    if (!ensureAV()) return false;
-    var local = localPayload();
-    if (!local) return false;
-
-    try {
-      var doc = await findDoc();
-      if (!doc) {
-        // 云端还没有这份配置：只有「这台设备之前就存过配置」才自动推上去当第一份。
-        // 全新设备（本机什么都没存过）不推，避免用默认卡片盖掉别处真正的卡片。
-        state.docId = null;
-        state.ready = true;
-        if (cfg() && cfg().hasStoredConfig && cfg().hasStoredConfig()) {
-          await push();
-        }
-        return false;
+  async function audit(onStep) {
+    var steps = [];
+    var items = [];
+    function addStep(title, tag, lines) {
+      var s2 = { title: title, tag: tag, lines: lines || [] };
+      steps.push(s2);
+      if (typeof onStep === 'function') {
+        try { onStep(s2, steps.length); } catch (e) { /* 忽略 */ }
       }
-      state.docId = doc.id;
-      state.ready = true;
-
-      var remote = null;
-      try { remote = JSON.parse(doc.get('data') || 'null'); } catch (e) { remote = null; }
-      if (!remote || !Array.isArray(remote.schemes) || !remote.schemes.length) {
-        await push();
-        return false;
-      }
-
-      // 发薪记录先做并集（流水只增不减，合并最安全），卡片再看要不要整体替换
-      var paydaysMerged = false;
-      try {
-        paydaysMerged = !!(remote.paydayHistory && cfg().mergePaydays(remote.paydayHistory));
-      } catch (e) { paydaysMerged = false; }
-
-      // 录入模板：按班次合并（同一班次以云端为准，本机独有的班次保留）
-      var tplMerged = false;
-      try {
-        var lt = cfg().templates();
-        var rt = (remote.templates && typeof remote.templates === 'object') ? remote.templates : {};
-        var mt = {};
-        Object.keys(lt).forEach(function (k) { mt[k] = lt[k]; });
-        Object.keys(rt).forEach(function (k) { if (rt[k]) mt[k] = rt[k]; });
-        if (JSON.stringify(mt) !== JSON.stringify(lt)) {
-          cfg().save({ templates: mt });
-          tplMerged = true;
-        }
-      } catch (e) { tplMerged = false; }
-
-      var remoteHash = hash({ schemes: remote.schemes, activeSchemeId: remote.activeSchemeId });
-      var localSchemeHash = hash({ schemes: local.schemes, activeSchemeId: local.activeSchemeId });
-
-      // 本机已经应用过这份云端数据（刚刷新完），别再刷一次
-      var applied = ses() ? ses().getItem(APPLIED_KEY) : '';
-      if (localSchemeHash === remoteHash || (applied && applied === localSchemeHash)) {
-        if (paydaysMerged || tplMerged) refreshPaydayOnly();
-        if (tplMerged) pushSoon();   // 本机独有的班次模板要回写云端
-        return false;
-      }
-
-      var ok = cfg().importSchemes(remote.schemes, remote.activeSchemeId);
-      if (!ok) { if (paydaysMerged || tplMerged) refreshPaydayOnly(); return false; }
-      if (tplMerged) pushSoon();
-      if (ses()) {
-        try { ses().setItem(APPLIED_KEY, remoteHash); } catch (e) { /* 忽略 */ }
-      }
-      return true;
-    } catch (e) {
-      console.warn('[方案同步] 拉取失败，先用本地配置', e);
-      fireFail('pull');
-      return false;
+      return s2;
     }
+
+    var t0 = Date.now();
+    var local = localPayload();
+    if (!local) return { steps: steps, items: items, ms: 0 };
+
+    addStep('本机缓存', 'ok', [
+      '方案 ' + local.schemes.length + ' 张 · 发薪记录 ' + local.paydayHistory.length +
+      ' 条 · 模板 ' + Object.keys(local.templates || {}).length + ' 个'
+    ]);
+
+    var lean = null;
+    try { lean = await lcRead(); } catch (e) { lean = null; }
+    addStep('读取 LeanCloud 配置', lean ? 'ok' : 'miss', lean ? [
+      'syncAt ' + (lean.at || '-'),
+      '方案 ' + ((lean.data.schemes || []).length) + ' 张 · 发薪 ' +
+      ((lean.data.paydayHistory || []).length) + ' 条 · 模板 ' +
+      Object.keys(lean.data.templates || {}).length + ' 个'
+    ] : ['读取失败或没有这份配置']);
+
+    var sb = null;
+    try { sb = await sbRead(); } catch (e) { sb = null; }
+    addStep('读取 Supabase 配置', sb ? 'ok' : 'miss', sb ? [
+      'sync_at ' + (sb.at || '-'),
+      '方案 ' + ((sb.data.schemes || []).length) + ' 张 · 发薪 ' +
+      ((sb.data.paydayHistory || []).length) + ' 条 · 模板 ' +
+      Object.keys(sb.data.templates || {}).length + ' 个'
+    ] : [state.sbMissing ? 'WageSetting 表不存在，配置没地方写' : '读取失败或没有这一行']);
+
+    var newer = 'lc';
+    var cfgSame = false;
+    if (lean && sb) {
+      cfgSame = samePayload(lean.data, sb.data);
+      var c = cmpAt(sb.at, lean.at);
+      newer = c > 0 ? 'sb' : 'lc';
+      addStep('配置内容对比', cfgSame ? 'ok' : 'warn', [
+        '内容：' + (cfgSame ? '完全一致' : '不一致'),
+        c > 0 ? 'Supabase 那份较新' : (c < 0 ? 'LeanCloud 那份较新' : '两边时间戳相同')
+      ]);
+    } else if (lean || sb) {
+      newer = lean ? 'lc' : 'sb';
+      addStep('配置内容对比', 'warn', [
+        lean ? '只有 LeanCloud 有配置，Supabase 里没有' : '只有 Supabase 有配置，LeanCloud 里没有'
+      ]);
+    }
+
+    if (lean && sb && !cfgSame) {
+      var groups = [
+        {
+          name: '计薪方案',
+          get: function (d) { return { s: d.schemes || [], a: d.activeSchemeId || '' }; },
+          cnt: function (v) { return (v.s || []).length + ' 张'; }
+        },
+        {
+          name: '发薪记录',
+          get: function (d) { return d.paydayHistory || []; },
+          cnt: function (v) { return v.length + ' 条'; }
+        },
+        {
+          name: '录入模板',
+          get: function (d) { return d.templates || {}; },
+          cnt: function (v) { return Object.keys(v).length + ' 个'; }
+        },
+        {
+          name: '显示设置',
+          get: function (d) {
+            return {
+              a: d.appName || '', t: d.docTitle || '', b: d.bookName || '',
+              u: d.unitLabel || '', c: d.currency || ''
+            };
+          },
+          cnt: function () { return ''; }
+        }
+      ];
+      var diffs = [];
+      groups.forEach(function (g) {
+        if (!samePayload(g.get(lean.data), g.get(sb.data))) {
+          var ca = g.cnt(g.get(lean.data)), cb = g.cnt(g.get(sb.data));
+          diffs.push(g.name + (ca || cb ? '（LeanCloud ' + ca + ' / Supabase ' + cb + '）' : '（内容不同）'));
+        }
+      });
+      if (!diffs.length) diffs.push('其它字段不同');
+      items.push({
+        id: 'cfg', kind: 'cfg',
+        label: '配置：' + diffs.join('、'),
+        note: '整份对齐 · 按' + (newer === 'sb' ? 'Supabase' : 'LeanCloud') + '较新那份写两库',
+        from: newer,
+        to: 'both'
+      });
+      addStep('配置差异', 'warn', diffs);
+    }
+
+    var lcBills = null, sbBills = null;
+    try { lcBills = await lcAllBills(); } catch (e) { lcBills = null; }
+    try { sbBills = await sbAllBills(); } catch (e) { sbBills = null; }
+
+    var onlyLc = [], onlySb = [];
+    if (lcBills && sbBills) {
+      var lmap = {}, smap = {};
+      lcBills.forEach(function (b) { if (b.objectId) lmap[b.objectId] = b; });
+      sbBills.forEach(function (b) { if (b.objectId) smap[b.objectId] = b; });
+      var olIds = Object.keys(lmap).filter(function (id) { return !smap[id]; });
+      var osIds = Object.keys(smap).filter(function (id) { return !lmap[id]; });
+      var bothIds = Object.keys(lmap).filter(function (id) { return !!smap[id]; });
+      onlyLc = olIds;
+      onlySb = osIds;
+
+      olIds.forEach(function (id) {
+        items.push({
+          id: 'only:' + id, kind: 'only', objectId: id, from: 'lean', to: 'supabase', data: lmap[id],
+          label: billLabel(lmap[id]) + ' 只在 LeanCloud',
+          note: '写入 Supabase'
+        });
+      });
+      osIds.forEach(function (id) {
+        items.push({
+          id: 'only:' + id, kind: 'only', objectId: id, from: 'supabase', to: 'lean',
+          data: smap[id], sbId: smap[id].id,
+          label: billLabel(smap[id]) + ' 只在 Supabase',
+          note: '写入 LeanCloud 并对齐主键'
+        });
+      });
+
+      var fdiff = [];
+      bothIds.forEach(function (id) {
+        var a = lmap[id], b = smap[id];
+        var bad = [];
+        for (var k = 0; k < BFIELDS.length; k++) {
+          var f = BFIELDS[k];
+          if (nv(f, a[f]) !== nv(f, b[f])) bad.push(f);
+        }
+        if (!bad.length) return;
+        var w = (b.updatedAt > a.updatedAt) ? 'sb' : 'lc';
+        fdiff.push(billLabel(a) + '：' + bad.join('、'));
+        items.push({
+          id: 'field:' + id, kind: 'field', objectId: id, fields: bad,
+          from: w, to: (w === 'lc' ? 'supabase' : 'lean'), data: (w === 'lc' ? a : b),
+          label: billLabel(a) + ' 字段不同：' + bad.join('、'),
+          note: '以 ' + (w === 'lc' ? 'LeanCloud' : 'Supabase') + ' 为准覆盖另一库'
+        });
+      });
+
+      var lines = [
+        'LeanCloud ' + lcBills.length + ' 条 · Supabase ' + sbBills.length +
+        ' 条 · 两边都有 ' + bothIds.length + ' 条'
+      ];
+      if (olIds.length) {
+        lines.push('LeanCloud 独有 ' + olIds.length + ' 条（Supabase 里没有）：' +
+          olIds.slice(0, 6).map(function (id) { return billLabel(lmap[id]); }).join('、') +
+          (olIds.length > 6 ? ' 等' : ''));
+      }
+      if (osIds.length) {
+        lines.push('Supabase 独有 ' + osIds.length + ' 条（LeanCloud 里没有）：' +
+          osIds.slice(0, 6).map(function (id) { return billLabel(smap[id]); }).join('、') +
+          (osIds.length > 6 ? ' 等' : ''));
+      }
+      if (!olIds.length && !osIds.length) lines.push('逐条都能对上，没有单边数据');
+      addStep('工时记录对比', (olIds.length || osIds.length) ? 'warn' : 'ok', lines);
+
+      addStep('字段指纹比对', fdiff.length ? 'warn' : 'ok', [
+        '两边都有的 ' + bothIds.length + ' 条 × ' + BFIELDS.length + ' 个字段 = ' +
+        (bothIds.length * BFIELDS.length) + ' 个指纹位（schemeId 已按 default 归一）',
+        fdiff.length
+          ? fdiff.length + ' 条记录字段不同：' + fdiff.slice(0, 4).join('；') + (fdiff.length > 4 ? ' 等' : '')
+          : '所有字段都完全一致'
+      ]);
+    } else {
+      addStep('工时记录对比', 'miss', ['记录没读全，本轮只核对了配置']);
+    }
+
+    var cfgDiff = items.filter(function (x) { return x.kind === 'cfg'; }).length;
+    var recDiff = items.length - cfgDiff;
+    addStep('差异汇总', items.length ? 'warn' : 'ok', items.length ? [
+      '共 ' + items.length + ' 处：配置 ' + cfgDiff + ' 处 · 工时记录 ' + recDiff + ' 处',
+      '勾选下面要同步的项，或点「全部同步」'
+    ] : ['没有发现任何差异，两个数据库完全一致']);
+
+    state.lastSync = new Date().toISOString();
+    return {
+      steps: steps,
+      items: items,
+      ms: Date.now() - t0,
+      lcBills: lcBills ? lcBills.length : null,
+      sbBills: sbBills ? sbBills.length : null,
+      onlyLc: onlyLc.length,
+      onlySb: onlySb.length,
+      cfgDiff: cfgDiff
+    };
   }
 
-  // 只同步到了发薪记录：不用重整页，刷新提示和设置页就行
+  /**
+   * 执行同步：只处理用户勾选的那几条。
+   * list 里每一项都自带来源数据（比对时抓到的快照），写哪边由 to 决定。
+   */
+  async function apply(list, onItem) {
+    var res = [];
+    var at = new Date().toISOString();
+    list = list || [];
+
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      var r = { id: it.id, label: it.label, ok: false, note: '' };
+      try {
+        if (it.kind === 'cfg') {
+          var lean = null, sb = null;
+          try { lean = await lcRead(); } catch (e) { lean = null; }
+          try { sb = await sbRead(); } catch (e) { sb = null; }
+          var pick = it.from === 'sb' ? (sb || lean) : (lean || sb);
+          if (!pick) throw new Error('两库都读不到配置，没法对齐');
+          var okc = 0;
+          if (ensureAV()) {
+            try { await lcWrite(pick.data, at); okc++; }
+            catch (e) { r.note = 'LeanCloud 写入失败：' + msg(e); }
+          }
+          if (!state.sbMissing) {
+            try { await sbWrite(pick.data, at); okc++; }
+            catch (e) { r.note = (r.note ? r.note + '；' : '') + 'Supabase 写入失败：' + msg(e); }
+          }
+          if (okc < 2) throw new Error(r.note || '两边没写全');
+          r.ok = true;
+          r.note = '两库已统一为同一份配置';
+          state.lastSync = at;
+        } else if (it.kind === 'only' && it.to === 'supabase') {
+          var pre = await fetch(SB.url + '/rest/v1/Bill?select=id&objectId=eq.' + encodeURIComponent(it.objectId) + '&limit=1',
+            { headers: sbHeaders(), cache: 'no-store' });
+          var preRows = pre.ok ? await pre.json() : [];
+          if (preRows && preRows.length) {
+            r.ok = true;
+            r.note = 'Supabase 里已经有这条（objectId 相同），跳过，没有重复写';
+          } else {
+            var body = { objectId: it.objectId };
+            for (var b1 = 0; b1 < BFIELDS.length; b1++) {
+              var f1 = BFIELDS[b1];
+              if (it.data && it.data[f1] != null && it.data[f1] !== '') body[f1] = it.data[f1];
+            }
+            var r1 = await fetch(SB.url + '/rest/v1/Bill', {
+              method: 'POST',
+              headers: sbHeaders({ 'Prefer': 'return=minimal' }),
+              body: JSON.stringify(body)
+            });
+            if (!r1.ok && r1.status !== 409) {
+              var t1 = '';
+              try { t1 = (await r1.text()).slice(0, 80); } catch (e) { t1 = ''; }
+              throw new Error('Supabase 写入 ' + r1.status + ' ' + t1);
+            }
+            r.ok = true;
+            r.note = r1.status === 409 ? 'Supabase 里本来就有这条，跳过' : '已写入 Supabase';
+          }
+        } else if (it.kind === 'only' && it.to === 'lean') {
+          if (!ensureAV()) throw new Error('LeanCloud SDK 未加载');
+          if (!it.sbId) throw new Error('缺少行标识，为防重复写入已中止');
+          var chk = null;
+          try {
+            var cr = await fetch(SB.url + '/rest/v1/Bill?select=id,objectId&id=eq.' + encodeURIComponent(it.sbId) + '&limit=1',
+              { headers: sbHeaders(), cache: 'no-store' });
+            var crRows = await cr.json();
+            chk = (crRows && crRows.length) ? crRows[0] : null;
+          } catch (e) { chk = null; }
+          if (!chk) {
+            r.ok = true;
+            r.note = 'Supabase 里这行已经不存在了，跳过';
+          } else if (String(chk.objectId) !== String(it.objectId)) {
+            r.ok = true;
+            r.note = '这条已经同步过（主键已对齐），跳过，没有重复写';
+          } else {
+            var obj = new AV.Object('Bill');
+            for (var b2 = 0; b2 < BFIELDS.length; b2++) {
+              var f2 = BFIELDS[b2];
+              if (it.data && it.data[f2] != null && it.data[f2] !== '') obj.set(f2, it.data[f2]);
+            }
+            await obj.save();
+            var r2 = await fetch(SB.url + '/rest/v1/Bill?id=eq.' + encodeURIComponent(it.sbId), {
+              method: 'PATCH',
+              headers: sbHeaders({ 'Prefer': 'return=minimal' }),
+              body: JSON.stringify({ objectId: obj.id })
+            });
+            if (!r2.ok) throw new Error('主键回写失败 ' + r2.status);
+            r.ok = true;
+            r.note = '已写入 LeanCloud，Supabase 那边的 objectId 已对齐';
+          }
+        } else if (it.kind === 'field') {
+          var flds = it.fields || BFIELDS;
+          var src = it.data || {};
+          if (it.to === 'supabase') {
+            var pl = {};
+            for (var b3 = 0; b3 < flds.length; b3++) {
+              var f3 = flds[b3];
+              pl[f3] = src[f3] == null ? null : src[f3];
+            }
+            var r3 = await fetch(SB.url + '/rest/v1/Bill?objectId=eq.' + encodeURIComponent(it.objectId), {
+              method: 'PATCH',
+              headers: sbHeaders({ 'Prefer': 'return=minimal' }),
+              body: JSON.stringify(pl)
+            });
+            if (!r3.ok) throw new Error('Supabase 更新 ' + r3.status);
+            r.ok = true;
+            r.note = 'LeanCloud 的 ' + flds.length + ' 个字段已覆盖到 Supabase';
+          } else {
+            if (!ensureAV()) throw new Error('LeanCloud SDK 未加载');
+            var o3 = AV.Object.createWithoutData('Bill', it.objectId);
+            for (var b4 = 0; b4 < flds.length; b4++) {
+              var f4 = flds[b4];
+              o3.set(f4, src[f4] == null ? '' : src[f4]);
+            }
+            await o3.save();
+            r.ok = true;
+            r.note = 'Supabase 的 ' + flds.length + ' 个字段已覆盖到 LeanCloud';
+          }
+        } else {
+          throw new Error('未知的差异类型，跳过');
+        }
+      } catch (e) {
+        r.ok = false;
+        if (!r.note) r.note = String((e && e.message) || e).slice(0, 120);
+      }
+      res.push(r);
+      if (typeof onItem === 'function') {
+        try { onItem(r, i, list.length); } catch (e) { /* 忽略 */ }
+      }
+    }
+    return res;
+  }
+
+  function docId() { return state.docId; }
+
+  function status() {
+    return {
+      lean: !!state.lcOk,
+      supabase: !!state.sbOk && !state.sbMissing,
+      sbMissing: !!state.sbMissing,
+      lcAt: state.lcAt, sbAt: state.sbAt,
+      dirty: !!state.dirty, lastSync: state.lastSync,
+      docId: state.docId, err: state.err.slice(0, 4)
+    };
+  }
+
+  // Supabase 表刚建好时用：清掉「表不存在」的标记，重新对一次
+  function retrySupabase() {
+    state.sbMissing = false;
+    state.err = [];
+    return pull();
+  }
+
   function refreshPaydayOnly() {
     try {
       if (typeof window.__WAGE_REFRESH_PAYDAY__ === 'function') window.__WAGE_REFRESH_PAYDAY__();
@@ -10079,77 +10759,539 @@ function changeMonth(offset) {
     } catch (e) { /* 忽略 */ }
   }
 
-  // 同步失败时给页面一个信号，设置页弹一句提示，别让用户以为已经存进云端了
+  // 同步失败时给页面一个信号，别让用户以为已经存进数据库了
   function fireFail(where) {
     try {
-      window.dispatchEvent(new CustomEvent('wage-scheme-sync-fail', { detail: { where: where } }));
+      window.dispatchEvent(new CustomEvent('wage-scheme-sync-fail', { detail: { where: where, err: state.err.slice(0, 4) } }));
     } catch (e) { /* 老浏览器忽略 */ }
   }
 
-  // 把本机卡片写回云端（增删改、切换应用方案后调用）
-  async function push() {
-    if (!ensureAV()) return false;
-    var local = localPayload();
-    if (!local) return false;
-    if (state.pushing) { pushSoon(); return false; }
-
-    state.pushing = true;
-    try {
-      var data = JSON.stringify(local);
-      var doc = null;
-      if (state.docId) {
-        try {
-          doc = AV.Object.createWithoutData(CLS, state.docId);
-          await doc.fetch();
-        } catch (e) { doc = null; }
-      }
-      if (!doc) doc = await findDoc();
-
-      if (doc) {
-        doc.set('key', KEY);
-        doc.set('data', data);
-        await doc.save();
-        state.docId = doc.id;
-      } else {
-        var o = new _Obj();
-        o.set('key', KEY);
-        o.set('data', data);
-        await o.save();
-        state.docId = o.id;
-      }
-      if (ses()) {
-        try { ses().setItem(APPLIED_KEY, hash({ schemes: local.schemes, activeSchemeId: local.activeSchemeId })); } catch (e) { /* 忽略 */ }
-      }
-      state.dirty = false;
-      return true;
-    } catch (e) {
-      console.warn('[方案同步] 保存失败（本机仍然可用）', e);
-      fireFail('push');
-      return false;
-    } finally {
-      state.pushing = false;
-    }
-  }
-
-  // 连续操作（如连续保存）合并成一次写入
-  function pushSoon() {
-    state.dirty = true;
-    clearTimeout(state.timer);
-    state.timer = setTimeout(function () { push(); }, 700);
-  }
-
-  function docId() { return state.docId; }
-
-  // 页面被切走 / 关掉前，如果还有没写完的改动，赶紧补一次，别丢在本地
+  // 页面被切走 / 关掉前，如果还有没写完的改动，赶紧补一次
   window.addEventListener('pagehide', function () {
     if (!state.dirty) return;
-    try { push(); } catch (e) { /* 忽略 */ }
+    try { doPush(); } catch (e) { /* 忽略 */ }
   });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden' && state.dirty) {
-      try { push(); } catch (e) { /* 忽略 */ }
+    if (document.visibilityState === 'hidden') {
+      if (state.dirty) { try { doPush(); } catch (e) { /* 忽略 */ } }
+      return;
+    }
+    // 从别的设备/标签页切回来：再拉一次云端，保证看到的是数据库里最新的那份
+    if (!state.dirty && state.ready) {
+      pull().then(function (changed) {
+        if (changed) { try { location.reload(); } catch (e) { /* 忽略 */ } }
+      });
     }
   });
 
-  return { pull: pull, push: push, pushSoon: pushSoon, docId: docId };
+  return {
+    pull: pull, push: push, pushSoon: pushSoon,
+    docId: docId, status: status, retrySupabase: retrySupabase,
+    audit: audit,
+    apply: apply,
+    refreshPaydayOnly: refreshPaydayOnly
+  };
 })());
+
+/* ============================================================
+ * 迭代九（合并包末端兜底）
+ * Bug：首页「发薪记录」面板（#pdh-mask，z-index 920）打开时，右下角
+ *      #admin-entrance（z-index 9999）仍压在遮罩之上，能被点到；点进去后
+ *      面板会跟着出现在管理页上。
+ * 这里做两件事：
+ *   1) 入口层级降到遮罩之下（见 app.css 末尾「迭代九」）；
+ *   2) 不管从哪个入口进管理页（鼠标、键盘 Enter、免密登录），先关掉所有浮层。
+ * ============================================================ */
+(function () {
+  function killFloating() {
+    try { if (typeof closePaydaySheet === 'function') closePaydaySheet(); } catch (e) {}
+    try {
+      var ov = document.getElementById('detail-overlay');
+      if (ov && ov.classList.contains('open') && typeof closeDrawerPanel === 'function') {
+        closeDrawerPanel(ov);
+      }
+    } catch (e) {}
+  }
+
+  var entrance = document.getElementById('admin-entrance');
+  if (entrance) entrance.addEventListener('click', killFloating, true);
+
+  var adminView = document.getElementById('admin-view');
+  if (adminView && typeof MutationObserver !== 'undefined') {
+    try {
+      new MutationObserver(function () {
+        if (!adminView.classList.contains('hidden')) killFloating();
+      }).observe(adminView, { attributes: true, attributeFilter: ['class'] });
+    } catch (e) { /* 老浏览器忽略 */ }
+  }
+})();
+
+/* ============================================================
+ * 迭代十：设置页「云端存储」卡
+ * 让用户一眼看到配置到底有没有真的进数据库、两库是不是都有。
+ * ============================================================ */
+(function () {
+  'use strict';
+  var doc = document;
+
+  var SUPABASE_SQL = [
+    '-- 在 Supabase SQL Editor 里执行一次即可',
+    'create table if not exists "WageSetting" (',
+    '  key text primary key,',
+    "  data jsonb not null default '{}'::jsonb,",
+    '  sync_at text',
+    ');',
+    'alter table "WageSetting" enable row level security;',
+    'drop policy if exists "wage_rw" on "WageSetting";',
+    'create policy "wage_rw" on "WageSetting" for all using (true) with check (true);'
+  ].join('\n');
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+
+  function hm(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function cardHTML() {
+    var h = [];
+    h.push('<section class="stg-card cc-scope" id="cloud-card">');
+    h.push('<div class="stg-card-head"><h3 class="stg-card-title">云端存储</h3>');
+    h.push('<span class="stg-card-note">配置与记录都存数据库</span></div>');
+    h.push('<div class="cloud-state"></div>');
+    h.push('<p class="cloud-tip" id="cloud-tip" hidden></p>');
+    h.push('<div class="cloud-actions"><button type="button" class="cloud-btn" id="cloud-sync">立即比对</button></div>');
+    h.push('</section>');
+    return h.join('');
+  }
+
+  /* ---------------- 同步比对浮层（二级页面） ---------------- */
+
+  function sheetHTML() {
+    var h = [];
+    h.push('<div class="cf-overlay" id="cf-overlay" hidden>');
+    h.push('<div class="cf-sheet" role="dialog" aria-modal="true" aria-label="同步比对">');
+    h.push('<div class="cf-sheet-head">');
+    h.push('<div class="cf-sheet-ttl"><h3>同步比对</h3>');
+    h.push('<span class="cf-sheet-sub" id="cf-sheet-sub">两个数据库逐项核对</span></div>');
+    h.push('<button type="button" class="cf-sheet-x" id="cf-sheet-x" aria-label="关闭">');
+    h.push('<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">');
+    h.push('<path d="M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>');
+    h.push('</svg></button>');
+    h.push('</div>');
+    h.push('<div class="cf-note" id="cf-note" hidden></div>');
+    h.push('<div class="cf-sheet-body cc-scope" id="cf-sheet-body">');
+    h.push('<div class="cloud-report" id="cloud-report" hidden></div>');
+    h.push('<div class="cf-box" id="cf-box" hidden></div>');
+    h.push('</div></div></div>');
+    return h.join('');
+  }
+
+  var savedY = 0, oldHtmlOv = '', oldBodyOv = '', oldStgOv = '';
+
+  function lockPage() {
+    savedY = window.scrollY || window.pageYOffset || 0;
+    oldHtmlOv = doc.documentElement.style.overflow || '';
+    oldBodyOv = doc.body.style.overflow || '';
+    doc.documentElement.style.overflow = 'hidden';
+    doc.body.style.overflow = 'hidden';
+    var stg = doc.getElementById('admin-settings-view');
+    oldStgOv = stg ? (stg.style.overflow || '') : '';
+    if (stg) stg.style.overflow = 'hidden';
+  }
+
+  function unlockPage() {
+    doc.documentElement.style.overflow = oldHtmlOv;
+    doc.body.style.overflow = oldBodyOv;
+    var stg = doc.getElementById('admin-settings-view');
+    if (stg) stg.style.overflow = oldStgOv;
+    try { window.scrollTo(0, savedY); } catch (e) { /* 忽略 */ }
+  }
+
+  function openSheet() {
+    var ov = doc.getElementById('cf-overlay');
+    if (!ov) return;
+    ov.hidden = false;
+    lockPage();
+    var b = doc.getElementById('cf-sheet-body');
+    if (b) b.scrollTop = 0;
+  }
+
+  function closeSheet() {
+    var ov = doc.getElementById('cf-overlay');
+    if (!ov || ov.hidden) return;
+    ov.hidden = true;
+    unlockPage();
+  }
+
+  var lastUserScroll = 0;
+
+  function scrollBottom(force) {
+    var b = doc.getElementById('cf-sheet-body');
+    var ov = doc.getElementById('cf-overlay');
+    if (!b || !ov || ov.hidden) return;
+    if (!force && Date.now() - lastUserScroll < 1800) return;
+    try { b.scrollTo({ top: b.scrollHeight, behavior: 'smooth' }); }
+    catch (e) { b.scrollTop = b.scrollHeight; }
+  }
+
+  function injectSheet() {
+    if (doc.getElementById('cf-overlay')) return;
+    doc.body.insertAdjacentHTML('beforeend', sheetHTML());
+    var ov = doc.getElementById('cf-overlay');
+    var body = doc.getElementById('cf-sheet-body');
+    var x = doc.getElementById('cf-sheet-x');
+    if (x) x.addEventListener('click', closeSheet);
+    if (ov) ov.addEventListener('click', function (e) { if (e.target === ov) closeSheet(); });
+    doc.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' || e.keyCode === 27) closeSheet();
+    });
+    if (body) {
+      body.addEventListener('scroll', function () {
+        if (body.scrollHeight - body.scrollTop - body.clientHeight > 40) lastUserScroll = Date.now();
+      }, { passive: true });
+    }
+  }
+
+  function tip(text) {
+    var el = doc.getElementById('cloud-tip');
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = false;
+    clearTimeout(tip._t);
+    tip._t = setTimeout(function () { el.hidden = true; }, 2600);
+  }
+
+  function copySql() {
+    var fallback = function () {
+      var ta = doc.createElement('textarea');
+      ta.value = SUPABASE_SQL;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      doc.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = doc.execCommand('copy'); } catch (e) { ok = false; }
+      doc.body.removeChild(ta);
+      tip(ok ? '建表 SQL 已复制，去 Supabase 跑一下' : '复制失败，请手动选中');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(SUPABASE_SQL).then(function () {
+        tip('建表 SQL 已复制，去 Supabase 跑一下');
+      }, fallback);
+    } else fallback();
+  }
+
+  function paint() {
+    var card = doc.getElementById('cloud-card');
+    if (!card) return;
+    var box = card.querySelector('.cloud-state');
+    if (!box) return;
+
+    var st = (window.WageSchemeSync && window.WageSchemeSync.status)
+      ? window.WageSchemeSync.status() : null;
+
+    if (!st) {
+      box.innerHTML = '<div class="cloud-line"><span>同步模块</span><span class="cloud-badge bad">未就绪</span></div>';
+      return;
+    }
+
+    var sbOk = !!st.supabase;
+    var sbText = sbOk ? '已连接' : (st.sbMissing ? '缺少 WageSetting 表' : '未连接');
+    var html = '';
+    html += '<div class="cloud-line"><span>LeanCloud</span>';
+    html += '<span class="cloud-badge ' + (st.lean ? 'ok' : 'bad') + '">' + (st.lean ? '已连接' : '未连接') + '</span></div>';
+    html += '<div class="cloud-line"><span>Supabase</span>';
+    html += '<span class="cloud-badge ' + (sbOk ? 'ok' : 'bad') + '">' + sbText + '</span></div>';
+    html += '<div class="cloud-line cloud-sub"><span>最近同步</span><span>';
+    html += (st.lastSync ? hm(st.lastSync) : '尚未同步') + (st.dirty ? ' · 待写入' : '');
+    html += '</span></div>';
+
+    if (st.err && st.err.length) {
+      html += '<div class="cloud-err">' + esc(st.err[0]) + '</div>';
+    }
+    if (st.sbMissing) {
+      html += '<button type="button" class="cloud-btn cloud-btn-line" id="cloud-sql">复制 Supabase 建表 SQL</button>';
+    }
+    box.innerHTML = html;
+
+    var sqlBtn = doc.getElementById('cloud-sql');
+    if (sqlBtn) sqlBtn.addEventListener('click', copySql);
+    bindScan();
+  }
+
+  function tagText(t) {
+    if (t === 'ok') return '一致';
+    if (t === 'warn') return '有差异';
+    if (t === 'plan') return '待写入';
+    if (t === 'fix') return '已写入';
+    return '缺失';
+  }
+
+  function nowClock() {
+    var d = new Date();
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function reportStep(s, i) {
+    var no = i < 10 ? ('0' + i) : String(i);
+    var html = '';
+    html += '<div class="cr-step">';
+    html += '<div class="cr-row"><span class="cr-no">' + no + '</span>';
+    html += '<span class="cr-name">' + esc(s.title) + '</span>';
+    html += '<span class="cr-tag ' + (s.tag || 'ok') + '">' + tagText(s.tag) + '</span></div>';
+    if (s.lines && s.lines.length) {
+      html += '<ul class="cr-lines">';
+      for (var k = 0; k < s.lines.length; k++) {
+        html += '<li>' + esc(s.lines[k]) + '</li>';
+      }
+      html += '</ul>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function reportSummary(rep) {
+    var n = (rep.items || []).length;
+    var concl = n
+      ? ('发现 ' + n + ' 处不一致，请在下面勾选要同步哪些')
+      : '两个数据库完全一致，没有任何差异';
+    var meta = [];
+    if (rep.ms) meta.push('用时 ' + (rep.ms / 1000).toFixed(1) + ' 秒');
+    if (rep.lcBills != null && rep.sbBills != null) {
+      meta.push('工时记录 LeanCloud ' + rep.lcBills + ' / Supabase ' + rep.sbBills);
+    }
+    meta.push(n ? '本轮只比对，没有改动任何数据' : '无需同步');
+    return '<div class="cr-sum"><div class="cr-sum-t">' + esc(concl) +
+      '</div><div class="cr-sum-m">' + esc(meta.join(' · ')) + '</div></div>';
+  }
+
+  /* ---------------- 比对 → 差异清单 → 勾选同步 ---------------- */
+
+  var lastItems = [];
+
+  function bindScan() {
+    var btn = doc.getElementById('cloud-sync');
+    if (btn && !btn._bound) {
+      btn._bound = true;
+      btn.addEventListener('click', runScan);
+    }
+  }
+
+  function runScan() {
+    var btn = doc.getElementById('cloud-sync');
+    var box = doc.getElementById('cloud-report');
+    var cfBox = doc.getElementById('cf-box');
+    var sub = doc.getElementById('cf-sheet-sub');
+
+    injectSheet();
+    openSheet();
+    if (btn) { btn.disabled = true; btn.textContent = '比对中…'; btn.classList.add('is-busy'); }
+    if (cfBox) { cfBox.hidden = true; cfBox.innerHTML = ''; }
+    if (box) {
+      box.hidden = false;
+      box.innerHTML = '<div class="cr-head-line">同步报告 · ' + nowClock() + '</div>';
+    }
+    if (sub) sub.textContent = '正在读取两个数据库…';
+    var note = doc.getElementById('cf-note');
+    if (note) { note.hidden = true; note.textContent = ''; }
+    scrollBottom(true);
+
+    var append = function (s, i) {
+      if (!box) return;
+      box.insertAdjacentHTML('beforeend', reportStep(s, i));
+      scrollBottom(false);
+    };
+    var done = function () {
+      if (btn) { btn.disabled = false; btn.textContent = '重新比对'; btn.classList.remove('is-busy'); }
+      paint();
+    };
+    try {
+      window.WageSchemeSync.audit(append).then(function (r) {
+        if (box) box.insertAdjacentHTML('beforeend', reportSummary(r));
+        var n = (r.items || []).length;
+        if (sub) sub.textContent = (n ? '发现 ' + n + ' 处不一致' : '两库完全一致') + ' · ' + nowClock();
+        renderDiff(r.items || []);
+        scrollBottom(true);
+        done();
+      }, function (e) {
+        if (box) {
+          box.insertAdjacentHTML('beforeend',
+            '<div class="cr-err">比对失败：' + esc(String((e && e.message) || e)) + '</div>');
+        }
+        if (sub) sub.textContent = '比对失败 · 检查网络或登录状态';
+        scrollBottom(true);
+        done();
+      });
+    } catch (e) { done(); }
+  }
+
+  function renderDiff(items) {
+    var box = doc.getElementById('cf-box');
+    if (!box) return;
+    lastItems = items || [];
+    if (!lastItems.length) { box.hidden = true; box.innerHTML = ''; return; }
+
+    var h = [];
+    h.push('<div class="cf-head"><span class="cf-title">发现 ' + lastItems.length + ' 处不一致</span>');
+    h.push('<button type="button" class="cf-all" id="cf-all">全不选</button></div>');
+    h.push('<ul class="cf-list" id="cf-list">');
+    lastItems.forEach(function (it) {
+      h.push('<li class="cf-item" data-id="' + esc(it.id) + '">');
+      h.push('<label class="cf-lab">');
+      h.push('<input type="checkbox" class="cf-ck" value="' + esc(it.id) + '" checked>');
+      h.push('<span class="cf-txt">' + esc(it.label) + '</span>');
+      h.push('<span class="cf-act">' + esc(it.note || '') + '</span>');
+      h.push('</label><span class="cf-res"></span></li>');
+    });
+    h.push('</ul>');
+    h.push('<div class="cf-actions">');
+    h.push('<button type="button" class="cloud-btn cf-go" id="cf-go">同步选中</button>');
+    h.push('<button type="button" class="cloud-btn cf-goall" id="cf-goall">全部同步</button>');
+    h.push('</div>');
+    box.innerHTML = h.join('');
+    box.hidden = false;
+
+    var ck = box.querySelectorAll('.cf-ck');
+    function refresh() {
+      var n = 0, i;
+      for (i = 0; i < ck.length; i++) if (ck[i].checked) n++;
+      var go = doc.getElementById('cf-go');
+      if (go) { go.disabled = n === 0; go.textContent = '同步选中（' + n + '）'; }
+      var all = doc.getElementById('cf-goall');
+      if (all) all.textContent = '全部同步（' + lastItems.length + '）';
+    }
+    var i2;
+    for (i2 = 0; i2 < ck.length; i2++) ck[i2].addEventListener('change', refresh);
+    refresh();
+
+    var allBtn = doc.getElementById('cf-all');
+    if (allBtn) {
+      allBtn.addEventListener('click', function () {
+        var anyOff = false, a, b;
+        for (a = 0; a < ck.length; a++) if (!ck[a].checked) anyOff = true;
+        for (b = 0; b < ck.length; b++) ck[b].checked = anyOff;
+        allBtn.textContent = anyOff ? '全不选' : '全选';
+        refresh();
+      });
+    }
+
+    var go = doc.getElementById('cf-go');
+    if (go) go.addEventListener('click', function () { runApply(false); });
+    var goall = doc.getElementById('cf-goall');
+    if (goall) goall.addEventListener('click', function () { runApply(true); });
+    scrollBottom(true);
+  }
+
+  function findLi(box, id) {
+    var lis = box.querySelectorAll('.cf-item');
+    for (var i = 0; i < lis.length; i++) {
+      if (lis[i].getAttribute('data-id') === id) return lis[i];
+    }
+    return null;
+  }
+
+  function runApply(all) {
+    var box = doc.getElementById('cf-box');
+    if (!box) return;
+    var ck = box.querySelectorAll('.cf-ck');
+    var sel = [], i;
+    for (i = 0; i < ck.length; i++) {
+      if (all || ck[i].checked) {
+        for (var j = 0; j < lastItems.length; j++) {
+          if (lastItems[j].id === ck[i].value) { sel.push(lastItems[j]); break; }
+        }
+      }
+    }
+    if (!sel.length) { tip('先在清单里勾选要同步的项'); return; }
+
+    var btns = box.querySelectorAll('.cf-go, .cf-goall, .cf-all');
+    for (i = 0; i < btns.length; i++) btns[i].disabled = true;
+    var cks = box.querySelectorAll('.cf-ck');
+    for (i = 0; i < cks.length; i++) cks[i].disabled = true;
+
+    var n = 0;
+    window.WageSchemeSync.apply(sel, function (r, idx, total) {
+      n++;
+      var li = findLi(box, r.id);
+      if (li) {
+        li.className = 'cf-item ' + (r.ok ? 'is-done' : 'is-fail');
+        var res = li.querySelector('.cf-res');
+        if (res) res.textContent = (r.ok ? '✓ ' : '✗ ') + (r.note || '');
+        var c = li.querySelector('.cf-ck');
+        if (c) c.checked = false;
+      }
+    }).then(function (res) {
+      var okN = 0, k;
+      for (k = 0; k < res.length; k++) if (res[k].ok) okN++;
+      var failN = res.length - okN;
+      var items = box.querySelectorAll('.cf-item');
+      for (var q = 0; q < items.length; q++) items[q].classList.add('is-locked');
+      var go = doc.getElementById('cf-go');
+      if (go) go.textContent = '已完成';
+      var ga = doc.getElementById('cf-goall');
+      if (ga) ga.textContent = '已完成';
+      var note = doc.getElementById('cf-note');
+      if (note) {
+        note.hidden = false;
+        note.className = 'cf-note' + (failN ? ' bad' : '');
+        note.textContent = failN
+          ? ('同步完成：成功 ' + okN + ' 项，失败 ' + failN + ' 项 · 想重试就先点右上角关闭，再重新比对')
+          : ('已同步 ' + okN + ' 项，两个数据库现在一致 · 想复核可点「重新比对」');
+      }
+      var subMsg = doc.getElementById('cf-sheet-sub');
+      if (subMsg) {
+        subMsg.textContent = '已同步 ' + okN + ' 项' + (failN ? '（失败 ' + failN + ' 项）' : '') + ' · 刷新页面后生效';
+      }
+      tip('已同步 ' + okN + ' 项' + (failN ? '，失败 ' + failN + ' 项' : '') + '，刷新页面后生效');
+      var btn = doc.getElementById('cloud-sync');
+      if (btn) { btn.disabled = false; btn.textContent = '重新比对'; btn.classList.remove('is-busy'); }
+      paint();
+    }, function (e) {
+      var subErr = doc.getElementById('cf-sheet-sub');
+      if (subErr) subErr.textContent = '同步出错：' + String((e && e.message) || e).slice(0, 80);
+      tip('同步出错：' + String((e && e.message) || e).slice(0, 80));
+      var btn = doc.getElementById('cloud-sync');
+      if (btn) { btn.disabled = false; btn.textContent = '重新比对'; }
+    });
+  }
+
+  function inject() {
+    injectSheet();
+    var host = doc.getElementById('admin-settings-view');
+    if (!host || host.classList.contains('hidden')) return;
+    var page = host.querySelector('.stg-page');
+    if (!page) return;
+    if (!doc.getElementById('cloud-card')) page.insertAdjacentHTML('beforeend', cardHTML());
+    bindScan();
+    paint();
+  }
+
+  var mounted = false;
+  function mount() {
+    if (mounted) return;
+    mounted = true;
+    inject();
+    if (window.MutationObserver) {
+      var host = doc.getElementById('admin-settings-view');
+      if (host) {
+        new MutationObserver(function () { setTimeout(inject, 0); })
+          .observe(host, { childList: true, subtree: false, attributes: true, attributeFilter: ['class'] });
+      }
+    }
+    setInterval(function () {
+      if (doc.getElementById('cloud-card')) paint();
+    }, 1500);
+  }
+
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', mount);
+  else mount();
+})();
