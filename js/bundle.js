@@ -10040,7 +10040,7 @@ function changeMonth(offset) {
 
   var state = {
     docId: null, timer: null, pushing: false, dirty: false, ready: false,
-    lcOk: false, sbOk: false, sbMissing: false,
+    lcOk: false, sbOk: false, sbMissing: false, pushBoth: false,
     lcAt: '', sbAt: '', err: [], lastSync: ''
   };
   var _Obj = null;
@@ -10216,13 +10216,19 @@ function changeMonth(offset) {
     }
 
     state.pushing = false;
-    if (okCount) {
+    var expect = (ensureAV() ? 1 : 0) + (!state.sbMissing ? 1 : 0);
+    state.pushBoth = (okCount === expect && expect > 0);
+    if (state.pushBoth) {
       state.dirty = false;
       writeDirtyFlag(false);
       state.lastSync = at;
+    } else {
+      // 只写成功一个库（或都没写上）：保留脏标记，下次继续把本机这份补全到另一库
+      state.dirty = true;
+      writeDirtyFlag(true);
     }
-    if (okCount < 2) fireFail('push');
-    return okCount > 0;
+    if (!state.pushBoth) fireFail('push');
+    return state.pushBoth;
   }
 
   /* ---------------- 拉取：云端那份 → 覆盖本机 → 补齐另一库 ---------------- */
@@ -10236,9 +10242,12 @@ function changeMonth(offset) {
     if (readDirtyFlag()) state.dirty = true;
 
     // 本机还有没推上去的改动 → 先推，别让云端旧数据把它盖掉
+    var pushedBoth = true;
     if (state.dirty) {
-      try { await doPush(); } catch (e) { /* 留着下次 */ }
+      try { pushedBoth = await doPush(); } catch (e) { pushedBoth = false; }
     }
+    // 本机改动没能两库都推上去：保留本机这份，不用云端旧份覆盖（避免刚删的记录被盖回来）
+    var protectLocal = state.dirty && !pushedBoth;
 
     var lean = null, sb = null;
     if (ensureAV()) {
@@ -10265,13 +10274,15 @@ function changeMonth(offset) {
 
     // 云端那份整份覆盖本机 —— 云端删掉的记录，本机跟着消失（删除才真正生效）
     var changed = false;
-    try {
-      window.__WAGE_SUPPRESS_PUSH__ = true;
-      changed = !!(cfg() && cfg().importAll) && !!cfg().importAll(pick.data);
-    } catch (e) {
-      state.err.push('写本机失败: ' + msg(e));
-    } finally {
-      window.__WAGE_SUPPRESS_PUSH__ = false;
+    if (!protectLocal) {
+      try {
+        window.__WAGE_SUPPRESS_PUSH__ = true;
+        changed = !!(cfg() && cfg().importAll) && !!cfg().importAll(pick.data);
+      } catch (e) {
+        state.err.push('写本机失败: ' + msg(e));
+      } finally {
+        window.__WAGE_SUPPRESS_PUSH__ = false;
+      }
     }
 
     // 同一份补齐到另一库：内容不同或时间戳旧就重写，做到两库一模一样
@@ -10283,7 +10294,7 @@ function changeMonth(offset) {
     if (state.sbOk && (!sb || cmpAt(sb.at, pick.at) < 0 || !samePayload(sb.data, pick.data))) {
       writes.push(sbWrite(pick.data, at));
     }
-    if (writes.length) {
+    if (!protectLocal && writes.length) {
       await Promise.all(writes.map(function (p) {
         return p.then(function () { return null; }, function (e) {
           state.err.push(msg(e));
