@@ -10088,7 +10088,8 @@ function changeMonth(offset) {
       templates: (typeof c.templates === 'function') ? c.templates() : {}
     };
     BRAND_KEYS.forEach(function (k) {
-      if (v[k] !== undefined && v[k] !== null) out[k] = String(v[k]);
+      // 品牌字段整份同源：空串也是有效值（应用名留空=隐藏标题），必须写进云端，不能漏
+      out[k] = v[k] == null ? '' : String(v[k]);
     });
     return out;
   }
